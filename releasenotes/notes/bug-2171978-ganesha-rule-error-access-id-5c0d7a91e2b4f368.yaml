@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    Fixed an issue in the NFS-Ganesha helpers, including the CephFS NFS
+    cluster helper, where a rule with an unsupported access type caused
+    every access rule applied in the same update to go to ``error``, valid
+    rules included. The helpers reported rejected rules by the share
+    instance access mapping ID instead of the access rule ID.
+    `Bug #2171978 <https://bugs.launchpad.net/manila/+bug/2171978>`_

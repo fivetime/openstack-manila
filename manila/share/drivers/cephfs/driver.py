@@ -1747,7 +1747,7 @@ class NFSClusterProtocolHelper(NFSProtocolHelperMixin, ganesha.NASHelperBase):
                 client = self._get_client(rule)
             except (exception.InvalidShareAccess,
                     exception.InvalidShareAccessLevel):
-                rule_state_map[rule['id']] = {'state': 'error'}
+                rule_state_map[rule['access_id']] = {'state': 'error'}
                 continue
 
             if rule['access_level'] == 'rw':

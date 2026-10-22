@@ -177,7 +177,7 @@ class GaneshaNASHelper(NASHelperBase):
                 self._allow_access('/', share, rule)
             except (exception.InvalidShareAccess,
                     exception.InvalidShareAccessLevel):
-                rule_state_map[rule['id']] = {'state': 'error'}
+                rule_state_map[rule['access_id']] = {'state': 'error'}
                 continue
 
         for rule in delete_rules:
@@ -269,7 +269,7 @@ class GaneshaNASHelper2(GaneshaNASHelper):
                     rule, True)
             except (exception.InvalidShareAccess,
                     exception.InvalidShareAccessLevel):
-                rule_state_map[rule['id']] = {'state': 'error'}
+                rule_state_map[rule['access_id']] = {'state': 'error'}
                 continue
 
             rule = ganesha_utils.fixup_access_rule(rule)

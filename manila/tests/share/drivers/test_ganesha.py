@@ -311,7 +311,9 @@ class GaneshaNASHelperTestCase(test.TestCase):
         self.assertTrue(self._helper.ganesha.restart_service.called)
 
     def test_update_access_invalid_share_access_type(self):
-        bad_rule = fake_share.fake_access(access_type='notip', id='fakeid')
+        bad_rule = fake_share.fake_access(access_type='notip',
+                                          id='fakemappingid',
+                                          access_id='fakeid')
         expected = {'fakeid': {'state': 'error'}}
 
         result = self._helper.update_access(self._context, self.share,
@@ -322,7 +324,9 @@ class GaneshaNASHelperTestCase(test.TestCase):
         self.assertEqual(expected, result)
 
     def test_update_access_invalid_share_access_level(self):
-        bad_rule = fake_share.fake_access(access_level='RO', id='fakeid')
+        bad_rule = fake_share.fake_access(access_level='RO',
+                                          id='fakemappingid',
+                                          access_id='fakeid')
         expected = {'fakeid': {'state': 'error'}}
 
         result = self._helper.update_access(self._context, self.share,
@@ -575,7 +579,9 @@ class GaneshaNASHelper2TestCase(test.TestCase):
         mock_gh = self._helper.ganesha
         self.mock_object(mock_gh, 'check_export_exists',
                          mock.Mock(return_value=False))
-        bad_rule = fake_share.fake_access(access_type='notip', id='fakeid')
+        bad_rule = fake_share.fake_access(access_type='notip',
+                                          id='fakemappingid',
+                                          access_id='fakeid')
         expected = {'fakeid': {'state': 'error'}}
 
         result = self._helper.update_access(self._context, self.share,
@@ -587,7 +593,8 @@ class GaneshaNASHelper2TestCase(test.TestCase):
 
     def test_update_access_invalid_share_access_level(self):
         bad_rule = fake_share.fake_access(access_level='NOT_RO_OR_RW',
-                                          id='fakeid')
+                                          id='fakemappingid',
+                                          access_id='fakeid')
         expected = {'fakeid': {'state': 'error'}}
         mock_gh = self._helper.ganesha
         self.mock_object(mock_gh, 'check_export_exists',

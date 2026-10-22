@@ -2088,6 +2088,28 @@ class NFSClusterProtocolHelperTestCase(test.TestCase):
 
         self.assertEqual(2, driver.rados_command.call_count)
 
+    def test_update_access_invalid_rule_keyed_by_access_id(self):
+        good_rule = fake_share.fake_access(id='fakemappingid1',
+                                           access_id='fakeaccessid1',
+                                           access_to='10.0.0.1')
+        bad_rule = fake_share.fake_access(id='fakemappingid2',
+                                          access_id='fakeaccessid2',
+                                          access_type='user',
+                                          access_to='alice')
+        self.mock_object(self._nfscluster_protocol_helper, '_allow_access')
+
+        result = self._nfscluster_protocol_helper.update_access(
+            self._context, self._share, access_rules=[good_rule, bad_rule],
+            add_rules=[good_rule, bad_rule], delete_rules=[],
+            update_rules=[])
+
+        self.assertEqual({'fakeaccessid2': {'state': 'error'}}, result)
+        self._nfscluster_protocol_helper._allow_access.assert_called_once_with(
+            self._share,
+            [{'access_type': 'rw', 'addresses': ['10.0.0.1'],
+              'squash': 'none'}],
+            sub_name=None)
+
     def test_deny_access(self):
         access_deny_prefix = "nfs export rm"
 
