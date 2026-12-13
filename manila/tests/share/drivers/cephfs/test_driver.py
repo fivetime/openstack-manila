@@ -2154,6 +2154,40 @@ class NFSClusterProtocolHelperTestCase(test.TestCase):
         self._assertEqualListsOfObjects(expected_export_locations,
                                         export_locations)
 
+    def test_get_export_locations_cluster_export_ips_configured(self):
+        self.fake_conf.set_default('cephfs_ganesha_export_ips', ['10.0.0.2'])
+        self.fake_conf.set_default('cephfs_nfs_cluster_export_ips',
+                                   ['10.0.0.5', 'fd00::5', '10.0.0.5'])
+
+        export_locations = (
+            self._nfscluster_protocol_helper.get_export_locations(
+                self._share, '/foo/bar'))
+
+        self.assertEqual(
+            [{'path': path, 'is_admin_only': False,
+              'metadata': {'preferred': True}}
+             for path in ('10.0.0.5:/foo/bar', '[fd00::5]:/foo/bar')],
+            export_locations)
+        # A cluster whose server is moving reports no hosts at all.
+        driver.rados_command.assert_not_called()
+        self.assertEqual(
+            [4, 6],
+            sorted(self._nfscluster_protocol_helper
+                   .get_configured_ip_versions()))
+
+    @ddt.data([], ['10.0.0.5'])
+    def test_get_backend_info_cluster_export_ips(self, export_ips):
+        self.fake_conf.set_default('cephfs_nfs_cluster_export_ips',
+                                   export_ips)
+
+        info = self._nfscluster_protocol_helper.get_backend_info(
+            self._context)
+
+        self.assertEqual(export_ips or None,
+                         info.get('cephfs_nfs_cluster_export_ips'))
+        self.assertEqual(bool(export_ips),
+                         'cephfs_nfs_cluster_export_ips' in info)
+
     @ddt.data('cephfs_ganesha_server_ip', 'cephfs_ganesha_export_ips')
     def test_get_export_locations_ganesha_still_configured(self, confopt):
         if confopt == 'cephfs_ganesha_server_ip':

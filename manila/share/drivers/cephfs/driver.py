@@ -165,6 +165,14 @@ cephfs_opts = [
 cephfsnfs_opts = [
     cfg.StrOpt('cephfs_nfs_cluster_id',
                help="The ID of the NFS cluster to use."),
+    cfg.ListOpt('cephfs_nfs_cluster_export_ips',
+                default=[],
+                help="List of IPs through which clients reach the NFS "
+                     "cluster named in 'cephfs_nfs_cluster_id', e.g. the "
+                     "address of a load balancer in front of it. If set, "
+                     "share export locations are built from these IPs only, "
+                     "and neither the IPs that the cluster reports nor "
+                     "those in 'cephfs_ganesha_export_ips' are used."),
 ]
 
 
@@ -1579,6 +1587,14 @@ class NFSClusterProtocolHelper(NFSProtocolHelperMixin, ganesha.NASHelperBase):
 
     def _get_export_ips(self):
         """Get NFS cluster export ips."""
+        # The cluster can only report the hosts it runs on. If something else
+        # in front of it has the address for clients, only the deployer knows.
+        cluster_export_ips = (
+            self.configuration.safe_get('cephfs_nfs_cluster_export_ips') or [])
+        if cluster_export_ips:
+            return [{'ip': ip, 'preferred': True}
+                    for ip in dict.fromkeys(cluster_export_ips)]
+
         nfs_clusterid = self.nfs_clusterid
         ceph_nfs_export_ips = []
         ganesha_export_ips = self._get_configured_export_ips()
@@ -1738,4 +1754,10 @@ class NFSClusterProtocolHelper(NFSProtocolHelperMixin, ganesha.NASHelperBase):
             "cephfs_ensure_all_shares_salt":
                 self.configuration.cephfs_ensure_all_shares_salt,
         }
+        # Only when set, so that other deployments do not see a change of the
+        # backend info, which makes the manager ensure all shares.
+        cluster_export_ips = (
+            self.configuration.safe_get('cephfs_nfs_cluster_export_ips'))
+        if cluster_export_ips:
+            backend_info["cephfs_nfs_cluster_export_ips"] = cluster_export_ips
         return backend_info

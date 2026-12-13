@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    Added the configuration option ``cephfs_nfs_cluster_export_ips`` to the
+    CephFS driver. With ``cephfs_nfs_cluster_id``, share export locations used
+    to contain the addresses of the hosts on which the NFS servers run, and
+    addresses in ``cephfs_ganesha_export_ips`` could only be added to them.
+    When the NFS cluster is behind a load balancer that Ceph does not know
+    of, set the new option to its address, and only that one is offered.
