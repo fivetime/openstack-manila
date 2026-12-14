@@ -173,6 +173,14 @@ cephfsnfs_opts = [
                      "share export locations are built from these IPs only, "
                      "and neither the IPs that the cluster reports nor "
                      "those in 'cephfs_ganesha_export_ips' are used."),
+    cfg.ListOpt('cephfs_nfs_cluster_access_types',
+                default=['ip'],
+                item_type=types.String(choices=['ip', 'cert']),
+                help="The types of access rules that the NFS cluster named "
+                     "in 'cephfs_nfs_cluster_id' can enforce. 'ip' works "
+                     "with any NFS-Ganesha. 'cert' admits a client by the "
+                     "URI in its TLS certificate, and needs an NFS-Ganesha "
+                     "that can match it."),
 ]
 
 
@@ -1539,9 +1547,20 @@ class NFSProtocolHelper(NFSProtocolHelperMixin, ganesha.GaneshaNASHelper2):
         return backend_info
 
 
+# What NFS-Ganesha takes in the list of clients of an export to match the
+# identity in a TLS certificate instead of an address. It goes there because
+# ceph-mgr drops every other setting that it does not know, and an export left
+# without it would be open to all.
+TLS_IDENTITY_CLIENT = 'tlsid:%s'
+
+# ceph-mgr writes clients to the configuration of NFS-Ganesha as they are, so
+# nothing that could end the value may get through.
+TLS_IDENTITY_REGEX = re.compile(
+    r'URI:[A-Za-z][A-Za-z0-9+.-]*:[A-Za-z0-9._~:/@+-]+')
+
+
 class NFSClusterProtocolHelper(NFSProtocolHelperMixin, ganesha.NASHelperBase):
 
-    supported_access_types = ('ip', )
     supported_access_levels = (constants.ACCESS_LEVEL_RW,
                                constants.ACCESS_LEVEL_RO)
     reapply_rules_while_ensuring_shares = True
@@ -1556,6 +1575,22 @@ class NFSClusterProtocolHelper(NFSProtocolHelperMixin, ganesha.NASHelperBase):
         super(NFSClusterProtocolHelper, self).__init__(execute,
                                                        config_object,
                                                        **kwargs)
+
+    @property
+    def supported_access_types(self):
+        return tuple(self.configuration.cephfs_nfs_cluster_access_types)
+
+    @staticmethod
+    def _get_client(rule):
+        """Get what stands for a rule in the clients of an export."""
+        if rule['access_type'] != 'cert':
+            ganesha_utils.validate_ip_access_to(rule)
+            return ganesha_utils.fixup_access_rule(rule)['access_to']
+        if not TLS_IDENTITY_REGEX.fullmatch(rule['access_to']):
+            msg = _("a 'cert' rule must name the URI in the certificate as "
+                    "'URI:<uri>'")
+            raise exception.InvalidShareAccess(reason=msg)
+        return TLS_IDENTITY_CLIENT % rule['access_to']
 
     @property
     def nfs_clusterid(self):
@@ -1709,19 +1744,18 @@ class NFSClusterProtocolHelper(NFSProtocolHelperMixin, ganesha.NASHelperBase):
                 ganesha_utils.validate_access_rule(
                     self.supported_access_types, self.supported_access_levels,
                     rule, True)
-                ganesha_utils.validate_ip_access_to(rule)
+                client = self._get_client(rule)
             except (exception.InvalidShareAccess,
                     exception.InvalidShareAccessLevel):
                 rule_state_map[rule['id']] = {'state': 'error'}
                 continue
 
-            rule = ganesha_utils.fixup_access_rule(rule)
             if rule['access_level'] == 'rw':
-                wanted_rw_clients.append(rule['access_to'])
+                wanted_rw_clients.append(client)
             elif rule['access_level'] == 'ro':
-                wanted_ro_clients.append(rule['access_to'])
+                wanted_ro_clients.append(client)
 
-        if access_rules:
+        if wanted_rw_clients or wanted_ro_clients:
             # add or update export
             clients = []
             if wanted_ro_clients:
@@ -1737,10 +1771,11 @@ class NFSClusterProtocolHelper(NFSProtocolHelperMixin, ganesha.NASHelperBase):
                     'squash': 'none'
                 })
 
-            if clients:  # empty list if no rules passed validation
-                self._allow_access(share, clients, sub_name=sub_name)
+            self._allow_access(share, clients, sub_name=sub_name)
         else:
-            # no clients have access to the share. remove export
+            # no clients have access to the share, or none of the rules passed
+            # validation. remove export, which may still have a client whose
+            # rule is gone
             self._deny_access(share, sub_name=sub_name)
 
         return rule_state_map

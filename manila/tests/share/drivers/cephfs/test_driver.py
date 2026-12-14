@@ -2173,6 +2173,66 @@ class NFSClusterProtocolHelperTestCase(test.TestCase):
               'addresses': ['10.0.0.1/24', 'fd00::/64']}],
             sub_name='fakeid')
 
+    def _update_access(self, access_types, *rules):
+        self.fake_conf.set_default('cephfs_nfs_cluster_access_types',
+                                   access_types)
+        helper = self._nfscluster_protocol_helper
+        self.mock_object(helper, '_allow_access')
+        self.mock_object(helper, '_deny_access')
+        rules = [{'id': str(i), 'access_type': type_, 'access_to': to,
+                  'access_level': level}
+                 for i, (type_, to, level) in enumerate(rules)]
+        states = helper.update_access(
+            self._context, self._share, rules, [], [], [], sub_name='fakeid')
+        return helper, states
+
+    def test_update_access_cert(self):
+        identity = 'URI:urn:openstack:project:' + '0af1' * 8
+        helper, states = self._update_access(
+            ['ip', 'cert'],
+            ('cert', identity, constants.ACCESS_LEVEL_RW),
+            ('cert', 'URI:spiffe://example.org/a-b_c', 'ro'),
+            ('ip', '0.0.0.0/0', constants.ACCESS_LEVEL_RO))
+
+        self.assertEqual({}, states)
+        helper._allow_access.assert_called_once_with(
+            self._share,
+            [{'access_type': 'ro', 'squash': 'none',
+              'addresses': [
+                  driver.TLS_IDENTITY_CLIENT %
+                  'URI:spiffe://example.org/a-b_c', '0.0.0.0']},
+             {'access_type': 'rw', 'squash': 'none',
+              'addresses': [driver.TLS_IDENTITY_CLIENT % identity]}],
+            sub_name='fakeid')
+        helper._deny_access.assert_not_called()
+
+    @ddt.data('client.example.org', 'CN:client', 'URI:', 'URI:no-scheme',
+              'URI:urn:a; Access_Type = RW', 'URI:urn:a}', 'URI:urn:a,*',
+              'URI:urn:a *', 'URI:urn:a#', 'URI:urn:a"', 'URI:urn:a\n',
+              ' URI:urn:a', 'URI:urn:*', '*', '0.0.0.0/0')
+    def test_update_access_cert_invalid(self, access_to):
+        helper, states = self._update_access(
+            ['cert'], ('cert', access_to, constants.ACCESS_LEVEL_RW))
+
+        self.assertEqual({'0': {'state': 'error'}}, states)
+        helper._allow_access.assert_not_called()
+        # A client that was admitted before must not stay in the export.
+        helper._deny_access.assert_called_once_with(
+            self._share, sub_name='fakeid')
+
+    @ddt.data((['ip'], 'cert', 'URI:urn:a'), (['cert'], 'ip', '10.0.0.1'))
+    @ddt.unpack
+    def test_update_access_type_not_enabled(self, enabled, type_, to):
+        helper, states = self._update_access(
+            enabled, (type_, to, constants.ACCESS_LEVEL_RW))
+
+        self.assertEqual({'0': {'state': 'error'}}, states)
+        helper._allow_access.assert_not_called()
+
+    def test_access_types_default(self):
+        self.assertEqual(
+            ('ip',), self._nfscluster_protocol_helper.supported_access_types)
+
     def test_get_export_locations_cluster_export_ips_configured(self):
         self.fake_conf.set_default('cephfs_ganesha_export_ips', ['10.0.0.2'])
         self.fake_conf.set_default('cephfs_nfs_cluster_export_ips',
