@@ -1,0 +1,12 @@
+---
+features:
+  - |
+    The CephFS driver can admit NFS clients by the URI in their TLS
+    certificate, with access rules of type ``cert`` such as
+    ``URI:urn:openstack:project:<id>``. Add ``cert`` to the new option
+    ``cephfs_nfs_cluster_access_types`` if the NFS-Ganesha servers of the
+    cluster can match it. The default stays ``ip``.
+fixes:
+  - |
+    With ``cephfs_nfs_cluster_id``, a client kept its access to a share after
+    its rule was deleted if all rules that remained were invalid.
