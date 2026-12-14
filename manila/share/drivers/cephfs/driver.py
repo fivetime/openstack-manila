@@ -1709,6 +1709,7 @@ class NFSClusterProtocolHelper(NFSProtocolHelperMixin, ganesha.NASHelperBase):
                 ganesha_utils.validate_access_rule(
                     self.supported_access_types, self.supported_access_levels,
                     rule, True)
+                ganesha_utils.validate_ip_access_to(rule)
             except (exception.InvalidShareAccess,
                     exception.InvalidShareAccessLevel):
                 rule_state_map[rule['id']] = {'state': 'error'}

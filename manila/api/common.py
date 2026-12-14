@@ -527,9 +527,14 @@ def validate_ip(access_to, enable_ipv6):
             validator = ipaddress.ip_network
         else:
             validator = ipaddress.IPv4Network
-        validator(str(access_to))
+        network = validator(str(access_to))
     except ValueError as e:
         raise webob.exc.HTTPBadRequest(explanation=str(e))
+    # The zone of an IPv6 address is free text, and only has a meaning on the
+    # host that it comes from.
+    if getattr(network.network_address, 'scope_id', None):
+        msg = _("An address in an access rule cannot have a zone.")
+        raise webob.exc.HTTPBadRequest(explanation=msg)
 
 
 def validate_access(*args, **kwargs):

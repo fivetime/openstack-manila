@@ -14,6 +14,7 @@
 #    under the License.
 
 import os
+import re
 import shlex
 
 from oslo_concurrency import processutils
@@ -139,6 +140,19 @@ def validate_access_rule(supported_access_types, supported_access_levels,
          'details': "%(access_level)s"})
 
     return valid
+
+
+def validate_ip_access_to(access_rule):
+    """Refuse the address of an access rule that ganesha cannot read.
+
+    Some back ends write it to the configuration of ganesha as it is.
+
+    :param access_rule: Access rule of type 'ip' to be validated.
+    :raises: exception.InvalidShareAccess
+    """
+    if not re.fullmatch(r'[0-9A-Fa-f.:/]+', str(access_rule['access_to'])):
+        raise exception.InvalidShareAccess(
+            reason=_("not a plain IP address or network"))
 
 
 def fixup_access_rule(access_rule):

@@ -2154,6 +2154,25 @@ class NFSClusterProtocolHelperTestCase(test.TestCase):
         self._assertEqualListsOfObjects(expected_export_locations,
                                         export_locations)
 
+    @ddt.data('fe80::1%eth0', 'fe80::1%a;b', 'fe80::1%}', '10.0.0.1\n')
+    def test_update_access_address_with_other_characters(self, access_to):
+        helper = self._nfscluster_protocol_helper
+        self.mock_object(helper, '_allow_access')
+        rules = [{'id': str(i), 'access_type': 'ip', 'access_to': to,
+                  'access_level': constants.ACCESS_LEVEL_RW}
+                 for i, to in enumerate(['10.0.0.1/24', 'fd00::/64',
+                                         access_to])]
+
+        states = helper.update_access(
+            self._context, self._share, rules, [], [], [], sub_name='fakeid')
+
+        self.assertEqual({'2': {'state': 'error'}}, states)
+        helper._allow_access.assert_called_once_with(
+            self._share,
+            [{'access_type': 'rw', 'squash': 'none',
+              'addresses': ['10.0.0.1/24', 'fd00::/64']}],
+            sub_name='fakeid')
+
     def test_get_export_locations_cluster_export_ips_configured(self):
         self.fake_conf.set_default('cephfs_ganesha_export_ips', ['10.0.0.2'])
         self.fake_conf.set_default('cephfs_nfs_cluster_export_ips',

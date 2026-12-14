@@ -259,6 +259,12 @@ class MiscFunctionsTest(test.TestCase):
         common.validate_access(access_type=access_type, access_to=access_to,
                                enable_ceph=ceph, enable_ipv6=enable_ipv6)
 
+    @ddt.data('fe80::1%eth0', 'fe80::1%a;b', 'fe80::1%a/64')
+    def test_validate_access_ip_zone(self, access_to):
+        self.assertRaises(webob.exc.HTTPBadRequest, common.validate_access,
+                          access_type='ip', access_to=access_to,
+                          enable_ceph=False, enable_ipv6=True)
+
     @ddt.data(['ip', 'alice', False], ['ip', '1.1.1.0/10/12', False],
               ['ip', '255.255.255.265', False], ['ip', '1.1.1.0/34', False],
               ['cert', '', False], ['cephx', 'client.alice', True],

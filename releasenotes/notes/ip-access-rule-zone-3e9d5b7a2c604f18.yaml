@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Access rules of type ``ip`` no longer accept an IPv6 address with a zone,
+    such as ``fe80::1%eth0``, which has no meaning for a share backend.
