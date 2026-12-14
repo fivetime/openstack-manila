@@ -593,6 +593,10 @@ it is read as the service user of the ``[barbican]`` section:
     # What clients should trust when they verify the NFS servers.
     server_ca_certificates = /etc/manila/nfs-server-ca.crt
 
+In the key manager, store both in PEM, and let the user of the
+``[barbican]`` section read them. In Barbican, an access control list on each
+of the two secrets does this if they belong to another project.
+
 Every NFS server must trust this certificate authority for client
 certificates. A client, or a service on its behalf, then sends a certificate
 signing request to the ``issue_certificate`` action of the access rule (API

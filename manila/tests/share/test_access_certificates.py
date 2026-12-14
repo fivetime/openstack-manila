@@ -319,15 +319,18 @@ class IssuerTestCase(test.TestCase):
         self.assertRaises(exception.InvalidInput,
                           self.issuer.issue, _make_csr()[0], 'p' * 65)
 
-    @ddt.data(True, False)
-    def test_issue_from_key_manager(self, der):
+    @ddt.data('der', 'pem', 'text')
+    def test_issue_from_key_manager(self, form):
         # A key manager returns DER for a certificate and a private key that
-        # it knows as such, and what it was given for an opaque secret.
-        encoding = DER if der else PEM
+        # it knows as such, and what it was given for an opaque secret: a
+        # string, if it was stored as text.
+        encoding = DER if form == 'der' else PEM
         secrets = {
             'fake-certificate-ref': self.ca_certificate.public_bytes(encoding),
             'fake-private-key-ref': _private_bytes(self.ca_key, encoding),
         }
+        if form == 'text':
+            secrets = {k: v.decode() for k, v in secrets.items()}
         CONF.set_default('ca_certificate', None, access_certificates.GROUP)
         CONF.set_default('ca_private_key', None, access_certificates.GROUP)
         CONF.set_default('ca_certificate_ref', 'fake-certificate-ref',

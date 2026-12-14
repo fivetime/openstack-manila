@@ -137,8 +137,10 @@ class Issuer(object):
         auth = ks_loading.load_auth_from_conf_options(
             self.conf, barbican.BARBICAN_GROUP)
         try:
-            return key_manager.API(self.conf).get(
+            secret = key_manager.API(self.conf).get(
                 _ServiceContext(auth), ref).get_encoded()
+            # What was stored as text comes back as a string.
+            return secret.encode() if isinstance(secret, str) else secret
         except Exception as e:
             LOG.exception("The key manager did not return %s.", ref)
             self._fail(_("the key manager did not return %(ref)s: "
