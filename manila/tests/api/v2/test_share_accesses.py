@@ -267,7 +267,8 @@ class ShareAccessesAPITest(test.TestCase):
             req, self.access['id'], {'issue_certificate': {'csr': 'fake'}})
 
         self.assertEqual(
-            {'certificate': dict(issued, access_id=self.access['id'])},
+            {'certificate': dict(issued, access_id=self.access['id'],
+                                 expires_at=expires_at.isoformat())},
             result)
         mock_issue.assert_called_once_with(
             req.environ['manila.context'], self.access['id'], 'fake')
@@ -453,9 +454,10 @@ class IssueCertificateThroughRouterTest(test.TestCase):
         self.assertEqual(self.rule['access_to'], body['access_to'])
         self.assertEqual('%x' % certificate.serial_number,
                          body['serial_number'])
-        self.assertEqual(
-            certificate.not_valid_after_utc,
-            timeutils.parse_isotime(body['expires_at']))
+        # With its time zone, which the serializer would leave out.
+        self.assertEqual(certificate.not_valid_after_utc.isoformat(),
+                         body['expires_at'])
+        self.assertTrue(body['expires_at'].endswith('+00:00'))
         self.assertIsNone(body['ca_certificates'])
 
     def test_issue_certificate_other_project(self):

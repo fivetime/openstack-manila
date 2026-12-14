@@ -170,10 +170,15 @@ class IssuerTestCase(test.TestCase):
 
         certificate.verify_directly_issued_by(ca_certificate)
 
-    def test_issue_serial_numbers_differ(self):
-        csr = _make_csr()[0]
-        self.assertNotEqual(self._issue(csr)[0]['serial_number'],
-                            self._issue(csr)[0]['serial_number'])
+    def test_issue_again_for_the_same_request(self):
+        # This is how a client renews its certificate and keeps its key.
+        csr, key = _make_csr()
+
+        first, second = self._issue(csr)[1], self._issue(csr)[1]
+
+        self.assertEqual(key.public_key(), first.public_key())
+        self.assertEqual(key.public_key(), second.public_key())
+        self.assertNotEqual(first.serial_number, second.serial_number)
 
     def test_issue_validity(self):
         CONF.set_default('validity_days', 7, access_certificates.GROUP)

@@ -79,7 +79,7 @@ class ViewBuilder(common.ViewBuilder):
                 'certificate': issued['certificate'],
                 'ca_certificates': issued['ca_certificates'],
                 'serial_number': issued['serial_number'],
-                'expires_at': issued['expires_at'],
+                'expires_at': issued['expires_at'].isoformat(),
             }
         }
 
