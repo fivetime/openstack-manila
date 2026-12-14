@@ -192,3 +192,69 @@ Response example
 
 .. literalinclude:: samples/share-access-rules-update-response.json
    :language: javascript
+
+
+Issue a certificate for a share access rule
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. rest_method::  POST /v2/share-access-rules/{access_id}/action
+
+.. versionadded:: 2.100
+
+Signs the TLS client certificate that a ``cert`` access rule admits.
+
+The rule must be ``active``, and its ``access_to`` must be
+``URI:urn:openstack:project:<project_id>`` with the project that the share
+belongs to. The certificate names this project, whatever the signing request
+asks for: only the public key of the request is used. A caller with the
+``service`` role can have the certificate of any project that has such a rule.
+
+Response codes
+--------------
+
+.. rest_status_code:: success status.yaml
+
+   - 200
+
+.. rest_status_code:: error status.yaml
+
+   - 400
+   - 401
+   - 403
+   - 404
+   - 409
+   - 501
+
+Request
+-------
+
+.. rest_parameters:: parameters.yaml
+
+   - project_id: project_id_path
+   - access_id: access_id_path
+   - issue_certificate: issue_certificate
+   - csr: issue_certificate_csr
+
+Request example
+---------------
+
+.. literalinclude:: samples/share-access-rules-issue-certificate-request.json
+   :language: javascript
+
+Response parameters
+-------------------
+
+.. rest_parameters:: parameters.yaml
+
+   - access_id: issue_certificate_access_id
+   - access_to: issue_certificate_access_to
+   - certificate: issue_certificate_certificate
+   - ca_certificates: issue_certificate_ca_certificates
+   - serial_number: issue_certificate_serial_number
+   - expires_at: issue_certificate_expires_at
+
+Response example
+----------------
+
+.. literalinclude:: samples/share-access-rules-issue-certificate-response.json
+   :language: javascript

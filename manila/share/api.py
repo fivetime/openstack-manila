@@ -43,6 +43,7 @@ from manila import policy
 from manila import quota
 from manila.scheduler import rpcapi as scheduler_rpcapi
 from manila.share import access
+from manila.share import access_certificates
 from manila.share import rpcapi as share_rpcapi
 from manila.share import share_types
 from manila.share import utils as share_utils
@@ -140,6 +141,7 @@ class API(base.Base):
         self.scheduler_rpcapi = scheduler_rpcapi.SchedulerAPI()
         self.share_rpcapi = share_rpcapi.ShareAPI()
         self.access_helper = access.ShareInstanceAccess(self.db, None)
+        self.access_certificate_issuer = access_certificates.Issuer()
         coordination.LOCK_COORDINATOR.start()
 
     # pylint: disable = no-self-argument
@@ -2815,6 +2817,47 @@ class API(base.Base):
         self.get(context, rule['share_id'])
 
         return rule
+
+    def issue_access_certificate(self, context, access_id, csr):
+        """Issue the certificate that a 'cert' access rule admits.
+
+        The rule must name the project of its share and be active, so a
+        certificate cannot be had for a project that has admitted nobody,
+        nor after the rule is gone.
+        """
+        # A service acts for projects other than its own, and the policy
+        # needs the project of the share before it can be checked.
+        elevated = context.elevated()
+        rule = self.db.share_access_get(elevated, access_id)
+        share = self.db.share_get(elevated, rule['share_id'])
+        project_id = share['project_id']
+        if not policy.check_policy(
+                context, 'share_access_rule', 'issue_certificate',
+                {'project_id': project_id},
+                do_raise=context.project_id == project_id):
+            # Do not tell other projects that the rule exists.
+            raise exception.NotFound()
+
+        access_to = access_certificates.project_access_to(project_id)
+        if rule['access_type'] != 'cert' or rule['access_to'] != access_to:
+            msg = _("certificates are issued only for a 'cert' rule whose "
+                    "'access_to' is %s, the project of the share") % access_to
+            raise exception.InvalidShareAccess(reason=msg)
+        if rule['state'] != constants.ACCESS_STATE_ACTIVE:
+            msg = _("Access rule %(id)s is %(state)s, not active.") % {
+                'id': access_id, 'state': rule['state']}
+            raise exception.Conflict(err=msg)
+
+        issued = self.access_certificate_issuer.issue(csr, project_id)
+        LOG.info("Issued certificate %(serial)s for %(access_to)s, valid "
+                 "until %(expires_at)s, by access rule %(rule)s of share "
+                 "%(share)s to user %(user)s of project %(project)s.",
+                 {'serial': issued['serial_number'],
+                  'access_to': issued['access_to'],
+                  'expires_at': issued['expires_at'].isoformat(),
+                  'rule': access_id, 'share': share['id'],
+                  'user': context.user_id, 'project': context.project_id})
+        return issued
 
     def _validate_scheduler_hints(self, context, share, share_uuids):
         for uuid in share_uuids:

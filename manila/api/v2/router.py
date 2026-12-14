@@ -721,7 +721,8 @@ class APIRouter(manila.api.openstack.APIRouter):
             "share-access-rule",
             "share-access-rules",
             controller=self.resources["share-access-rules"],
-            collection={"detail": "GET"})
+            collection={"detail": "GET"},
+            member={"action": "POST"})
 
         for path_prefix in ['/{project_id}', '']:
             # project_id is optional

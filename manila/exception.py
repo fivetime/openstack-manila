@@ -796,6 +796,18 @@ class ShareTypeUpdateFailed(ManilaException):
     message = _("Cannot update share_type %(id)s.")
 
 
+class AccessCertificateNotAvailable(ManilaException):
+    message = _("This deployment does not issue certificates for access "
+                "rules.")
+    code = 501
+    safe = True
+
+
+class AccessCertificateAuthorityError(ManilaException):
+    message = _("The certificate authority for access rules cannot be used: "
+                "%(reason)s")
+
+
 class ManilaBarbicanACLError(ManilaException):
     message = _("Failed while communicating to Barbican. "
                 "Please check the provided credentials .")

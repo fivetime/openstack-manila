@@ -1,0 +1,5 @@
+{
+    "issue_certificate": {
+        "csr": "-----BEGIN CERTIFICATE REQUEST-----\nMIHJMHECAQAwDzENMAsGA1UEAwwEbm9uZTBZMBMGByqGSM49AgEGCCqGSM49AwEH\n...\n-----END CERTIFICATE REQUEST-----\n"
+    }
+}

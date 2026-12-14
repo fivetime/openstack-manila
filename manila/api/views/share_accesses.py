@@ -70,6 +70,19 @@ class ViewBuilder(common.ViewBuilder):
         access_dict = self._redact_restricted_fields(access, access_dict)
         return {'access': access_dict}
 
+    def certificate(self, request, access_id, issued):
+        """View of a certificate issued for an access rule."""
+        return {
+            'certificate': {
+                'access_id': access_id,
+                'access_to': issued['access_to'],
+                'certificate': issued['certificate'],
+                'ca_certificates': issued['ca_certificates'],
+                'serial_number': issued['serial_number'],
+                'expires_at': issued['expires_at'],
+            }
+        }
+
     def view_metadata(self, request, metadata):
         """View of a share access rule metadata."""
         return {'metadata': metadata}

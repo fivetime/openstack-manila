@@ -13,19 +13,29 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+import os
+import tempfile
 from unittest import mock
 
+from cryptography import x509
 import ddt
+from oslo_config import cfg
+from oslo_serialization import jsonutils
+from oslo_utils import timeutils
+from oslo_utils import uuidutils
 from webob import exc
 
 from manila.api.v2 import share_accesses
 from manila.common import constants
+from manila import context
 from manila import exception
 from manila import policy
 from manila import test
 from manila.tests.api import fakes
 from manila.tests import db_utils
-from oslo_utils import uuidutils
+from manila.tests.share import test_access_certificates
+
+CONF = cfg.CONF
 
 
 @ddt.ddt
@@ -238,6 +248,73 @@ class ShareAccessesAPITest(test.TestCase):
             self._get_show_request(version=version),
             self.access['id'])
 
+    def _get_action_request(self, version='2.100'):
+        return fakes.HTTPRequest.blank(
+            '/v2/share-access-rules/%s/action' % self.access['id'],
+            version=version)
+
+    def test_issue_certificate(self):
+        expires_at = timeutils.utcnow()
+        issued = {'certificate': 'fake-pem', 'ca_certificates': None,
+                  'serial_number': 'f00', 'expires_at': expires_at,
+                  'access_to': 'URI:urn:openstack:project:fake'}
+        mock_issue = self.mock_object(
+            self.controller.share_api, 'issue_access_certificate',
+            mock.Mock(return_value=issued))
+        req = self._get_action_request()
+
+        result = self.controller.issue_certificate(
+            req, self.access['id'], {'issue_certificate': {'csr': 'fake'}})
+
+        self.assertEqual(
+            {'certificate': dict(issued, access_id=self.access['id'])},
+            result)
+        mock_issue.assert_called_once_with(
+            req.environ['manila.context'], self.access['id'], 'fake')
+
+    @ddt.data(None, {}, {'issue_certificate': None},
+              {'issue_certificate': 'fake'}, {'issue_certificate': {}},
+              {'issue_certificate': {'csr': ''}},
+              {'issue_certificate': {'csr': ['fake']}},
+              {'update_access': {'csr': 'fake'}})
+    def test_issue_certificate_invalid_body(self, body):
+        mock_issue = self.mock_object(
+            self.controller.share_api, 'issue_access_certificate')
+
+        self.assertRaises(
+            exc.HTTPBadRequest, self.controller.issue_certificate,
+            self._get_action_request(), self.access['id'], body)
+        mock_issue.assert_not_called()
+
+    @ddt.data(
+        (exception.NotFound(), exc.HTTPNotFound),
+        (exception.InvalidShareAccess(reason='fake'), exc.HTTPBadRequest),
+        (exception.InvalidInput(reason='fake'), exc.HTTPBadRequest),
+        (exception.Conflict(err='fake'), exc.HTTPConflict),
+        (exception.AccessCertificateNotAvailable(), exc.HTTPNotImplemented),
+        (exception.PolicyNotAuthorized(action='fake'),
+         exception.PolicyNotAuthorized),
+        (exception.AccessCertificateAuthorityError(reason='fake'),
+         exception.AccessCertificateAuthorityError))
+    @ddt.unpack
+    def test_issue_certificate_refused(self, error, expected):
+        self.mock_object(
+            self.controller.share_api, 'issue_access_certificate',
+            mock.Mock(side_effect=error))
+
+        self.assertRaises(
+            expected, self.controller.issue_certificate,
+            self._get_action_request(), self.access['id'],
+            {'issue_certificate': {'csr': 'fake'}})
+
+    @ddt.data('2.45', '2.99')
+    def test_issue_certificate_unsupported_version(self, version):
+        self.assertRaises(
+            exception.VersionNotFoundForAPIMethod,
+            self.controller.issue_certificate,
+            self._get_action_request(version), self.access['id'],
+            {'issue_certificate': {'csr': 'fake'}})
+
     def _get_update_request(self, access_id=None):
         access_id = access_id or self.access['id']
         req = fakes.HTTPRequest.blank(
@@ -311,3 +388,120 @@ class ShareAccessesAPITest(test.TestCase):
             self.controller.update,
             self._get_update_request(), self.access['id'],
             body=body)
+
+
+@ddt.ddt
+class IssueCertificateThroughRouterTest(test.TestCase):
+    """The whole of it: router, policy, the rule and a real signature."""
+
+    PROJECT = '0af1' * 8
+
+    def setUp(self):
+        super().setUp()
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.ca_certificate, key = test_access_certificates._make_ca()
+        for option, pem in (
+                ('ca_certificate', self.ca_certificate.public_bytes(
+                    test_access_certificates.PEM)),
+                ('ca_private_key',
+                 test_access_certificates._private_bytes(key))):
+            path = os.path.join(self.dir.name, option)
+            with open(path, 'wb') as f:
+                f.write(pem)
+            CONF.set_default(option, path, 'access_certificates')
+        self.share = db_utils.create_share(project_id=self.PROJECT)
+        self.rule = db_utils.create_access(
+            share_id=self.share['id'], access_type='cert',
+            access_to='URI:urn:openstack:project:' + self.PROJECT,
+            state=constants.ACCESS_STATE_ACTIVE)
+        self.csr, self.key = test_access_certificates._make_csr()
+
+    def _post(self, project_id=None, roles=('member', 'reader'),
+              version='2.100', rule_id=None, csr=None):
+        project_id = project_id or self.PROJECT
+        req = fakes.HTTPRequest.blank(
+            '/v2/%s/share-access-rules/%s/action' % (
+                project_id, rule_id or self.rule['id']), version=version)
+        req.method = 'POST'
+        req.headers['Content-Type'] = 'application/json'
+        req.headers['X-OpenStack-Manila-API-Version'] = version
+        req.body = jsonutils.dump_as_bytes(
+            {'issue_certificate': {'csr': csr or self.csr}})
+        req.environ['manila.context'] = context.RequestContext(
+            user_id='fake_user', project_id=project_id, roles=list(roles))
+        return req.get_response(fakes.app())
+
+    @ddt.data((None, ('member', 'reader')),
+              ('5e41' * 8, ('service',)))
+    @ddt.unpack
+    def test_issue_certificate(self, project_id, roles):
+        resp = self._post(project_id, roles)
+
+        self.assertEqual(200, resp.status_int, resp.body)
+        body = jsonutils.loads(resp.body)['certificate']
+        certificate = x509.load_pem_x509_certificate(
+            body['certificate'].encode())
+        certificate.verify_directly_issued_by(self.ca_certificate)
+        self.assertEqual(self.key.public_key(), certificate.public_key())
+        self.assertEqual(
+            ['urn:openstack:project:' + self.PROJECT],
+            certificate.extensions.get_extension_for_class(
+                x509.SubjectAlternativeName).value.get_values_for_type(
+                    x509.UniformResourceIdentifier))
+        self.assertEqual(self.rule['id'], body['access_id'])
+        self.assertEqual(self.rule['access_to'], body['access_to'])
+        self.assertEqual('%x' % certificate.serial_number,
+                         body['serial_number'])
+        self.assertEqual(
+            certificate.not_valid_after_utc,
+            timeutils.parse_isotime(body['expires_at']))
+        self.assertIsNone(body['ca_certificates'])
+
+    def test_issue_certificate_other_project(self):
+        self.assertEqual(404, self._post('beef' * 8).status_int)
+
+    def test_issue_certificate_reader(self):
+        self.assertEqual(403, self._post(roles=('reader',)).status_int)
+
+    def test_issue_certificate_no_such_rule(self):
+        self.assertEqual(404, self._post(rule_id='fake').status_int)
+
+    def test_issue_certificate_rule_not_active(self):
+        rule = db_utils.create_access(
+            share_id=self.share['id'], access_type='cert',
+            access_to=self.rule['access_to'],
+            state=constants.ACCESS_STATE_ERROR)
+
+        self.assertEqual(409, self._post(rule_id=rule['id']).status_int)
+
+    def test_issue_certificate_rule_of_another_kind(self):
+        rule = db_utils.create_access(
+            share_id=self.share['id'], access_type='cert',
+            access_to='client.example.org',
+            state=constants.ACCESS_STATE_ACTIVE)
+
+        for roles in (('member',), ('service',)):
+            self.assertEqual(
+                400, self._post(rule_id=rule['id'], roles=roles).status_int)
+
+    def test_issue_certificate_invalid_csr(self):
+        self.assertEqual(400, self._post(csr='nothing').status_int)
+
+    def test_issue_certificate_not_configured(self):
+        CONF.set_default('ca_certificate', None, 'access_certificates')
+        CONF.set_default('ca_private_key', None, 'access_certificates')
+
+        self.assertEqual(501, self._post().status_int)
+
+    def test_issue_certificate_authority_unusable(self):
+        CONF.set_default('ca_private_key', None, 'access_certificates')
+
+        # The fault middleware, which is not in this application, makes
+        # an error without details of it.
+        self.assertFalse(exception.AccessCertificateAuthorityError.safe)
+        self.assertRaises(exception.AccessCertificateAuthorityError,
+                          self._post)
+
+    def test_issue_certificate_older_version(self):
+        self.assertEqual(404, self._post(version='2.99').status_int)

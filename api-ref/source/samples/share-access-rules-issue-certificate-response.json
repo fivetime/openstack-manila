@@ -1,0 +1,10 @@
+{
+    "certificate": {
+        "access_id": "507bf114-36f2-4f56-8cf4-857985ca87c1",
+        "access_to": "URI:urn:openstack:project:e10a683c20da41248cfd5e1ab3d88c62",
+        "certificate": "-----BEGIN CERTIFICATE-----\nMIIB3zCCAYWgAwIBAgIUFvGyW1Gk0l2yIhSLUG0zZtJXXrwwCgYIKoZIzj0EAwIw\n...\n-----END CERTIFICATE-----\n",
+        "ca_certificates": "-----BEGIN CERTIFICATE-----\nMIIBfTCCASOgAwIBAgIUQmXw5cPp4o7j3e6nq9a3h0vXJxEwCgYIKoZIzj0EAwIw\n...\n-----END CERTIFICATE-----\n",
+        "serial_number": "16f1b25b51a4d25db222148b506d3366d2575ebc",
+        "expires_at": "2027-03-14T05:10:42+00:00"
+    }
+}

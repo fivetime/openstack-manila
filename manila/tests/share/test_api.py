@@ -8333,6 +8333,94 @@ class ShareAPITestCase(test.TestCase):
         db_api.share_backup_update.assert_called_once()
 
 
+@ddt.ddt
+class IssueAccessCertificateTestCase(test.TestCase):
+    """With the policy as it is, since it is what admits a caller."""
+
+    PROJECT = '0af1' * 8
+    ACCESS_TO = 'URI:urn:openstack:project:' + PROJECT
+
+    def setUp(self):
+        super().setUp()
+        self.api = share.API()
+        self.issued = {'serial_number': 'f00', 'access_to': self.ACCESS_TO,
+                       'expires_at': timeutils.utcnow()}
+        self.mock_object(self.api.access_certificate_issuer, 'issue',
+                         mock.Mock(return_value=self.issued))
+        self.share = db_utils.create_share(project_id=self.PROJECT)
+
+    def _rule(self, **kwargs):
+        kwargs.setdefault('access_type', 'cert')
+        kwargs.setdefault('access_to', self.ACCESS_TO)
+        kwargs.setdefault('state', constants.ACCESS_STATE_ACTIVE)
+        return db_utils.create_access(share_id=self.share['id'], **kwargs)
+
+    def _context(self, roles=('member', 'reader'), project_id=None):
+        return context.RequestContext(
+            user_id='fake_user', project_id=project_id or self.PROJECT,
+            roles=list(roles))
+
+    def _issue(self, ctxt, rule):
+        return self.api.issue_access_certificate(ctxt, rule['id'], 'fake-csr')
+
+    @ddt.data((('member', 'reader'), None),
+              (('service',), 'fake_service_project'),
+              (('admin',), 'fake_admin_project'))
+    @ddt.unpack
+    def test_issue(self, roles, project_id):
+        issued = self._issue(self._context(roles, project_id), self._rule())
+
+        self.assertEqual(self.issued, issued)
+        self.api.access_certificate_issuer.issue.assert_called_once_with(
+            'fake-csr', self.PROJECT)
+
+    def test_issue_reader(self):
+        self.assertRaises(exception.PolicyNotAuthorized, self._issue,
+                          self._context(('reader',)), self._rule())
+        self.api.access_certificate_issuer.issue.assert_not_called()
+
+    @ddt.data(('member', 'reader'), ('reader',), ())
+    def test_issue_other_project(self, roles):
+        self.assertRaises(exception.NotFound, self._issue,
+                          self._context(roles, 'fake_other_project'),
+                          self._rule())
+        self.api.access_certificate_issuer.issue.assert_not_called()
+
+    def test_issue_no_such_rule(self):
+        self.assertRaises(exception.NotFound,
+                          self.api.issue_access_certificate,
+                          self._context(), 'fake_no_rule', 'fake-csr')
+
+    def test_issue_rule_deleted(self):
+        rule = self._rule()
+        db_api.share_access_delete(context.get_admin_context(), rule['id'])
+
+        self.assertRaises(exception.NotFound, self._issue,
+                          self._context(('service',), 'fake'), rule)
+
+    @ddt.data({'access_type': 'ip', 'access_to': '10.0.0.1'},
+              {'access_type': 'user', 'access_to': ACCESS_TO},
+              {'access_to': 'URI:urn:openstack:project:' + 'beef' * 8},
+              {'access_to': 'client.example.org'},
+              {'access_to': ACCESS_TO.lower()})
+    def test_issue_rule_does_not_name_the_project(self, rule):
+        for roles in (('member',), ('service',), ('admin',)):
+            self.assertRaises(exception.InvalidShareAccess, self._issue,
+                              self._context(roles), self._rule(**rule))
+        self.api.access_certificate_issuer.issue.assert_not_called()
+
+    @ddt.data(constants.ACCESS_STATE_QUEUED_TO_APPLY,
+              constants.ACCESS_STATE_APPLYING,
+              constants.ACCESS_STATE_ERROR,
+              constants.ACCESS_STATE_QUEUED_TO_DENY,
+              constants.ACCESS_STATE_DENYING)
+    def test_issue_rule_not_active(self, state):
+        for roles in (('member',), ('service',)):
+            self.assertRaises(exception.Conflict, self._issue,
+                              self._context(roles), self._rule(state=state))
+        self.api.access_certificate_issuer.issue.assert_not_called()
+
+
 class OtherTenantsShareActionsTestCase(test.TestCase):
     def setUp(self):
         super(OtherTenantsShareActionsTestCase, self).setUp()

@@ -525,3 +525,9 @@ user documentation.
 ----
   Added ``snapshot_inherit_share_access_support`` to the share details
   and share type API.
+
+2.100
+-----
+  Added the ``issue_certificate`` action to share access rules. It signs the
+  TLS client certificate that a ``cert`` access rule admits, if the rule names
+  the project of the share.

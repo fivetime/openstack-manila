@@ -1,0 +1,13 @@
+---
+features:
+  - |
+    Manila can sign the TLS client certificates that ``cert`` access rules
+    admit. API version 2.100 adds the ``issue_certificate`` action to share
+    access rules. It takes a certificate signing request and returns a
+    certificate that names the project of the share, if the rule is active
+    and its ``access_to`` is ``URI:urn:openstack:project:<project_id>``. The
+    new policy ``share_access_rule:issue_certificate`` admits members of the
+    project, and services on behalf of any project that has such a rule.
+    The certificate authority is set in the new ``[access_certificates]``
+    section, as files or as references to the key manager. Without it, the
+    action answers 501.

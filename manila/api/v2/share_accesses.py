@@ -177,6 +177,32 @@ class ShareAccessesController(wsgi.Controller, wsgi.AdminActionsMixin):
             context, share, share_access, values)
         return self._view_builder.view(req, access)
 
+    @wsgi.Controller.api_version('2.100')
+    @wsgi.action('issue_certificate')
+    def issue_certificate(self, req, id, body):
+        """Issue the certificate that the given share access rule admits."""
+        context = req.environ['manila.context']
+        if not self.is_valid_body(body, 'issue_certificate'):
+            raise webob.exc.HTTPBadRequest()
+        csr = body['issue_certificate'].get('csr')
+        if not csr or not isinstance(csr, str):
+            msg = _("Invalid input. Missing 'csr', a certificate signing "
+                    "request in PEM.")
+            raise webob.exc.HTTPBadRequest(explanation=msg)
+
+        try:
+            issued = self.share_api.issue_access_certificate(context, id, csr)
+        except exception.NotFound:
+            msg = _("Share access rule %s not found.") % id
+            raise webob.exc.HTTPNotFound(explanation=msg)
+        except (exception.InvalidShareAccess, exception.InvalidInput) as e:
+            raise webob.exc.HTTPBadRequest(explanation=e.msg)
+        except exception.Conflict as e:
+            raise webob.exc.HTTPConflict(explanation=e.msg)
+        except exception.AccessCertificateNotAvailable as e:
+            raise webob.exc.HTTPNotImplemented(explanation=e.msg)
+        return self._view_builder.certificate(req, id, issued)
+
 
 def create_resource():
     return wsgi.Resource(ShareAccessesController())

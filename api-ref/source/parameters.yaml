@@ -1854,6 +1854,58 @@ is_soft_deleted_response:
   required: false
   type: boolean
   min_version: 2.69
+issue_certificate:
+  description: |
+    The ``issue_certificate`` object.
+  in: body
+  required: true
+  type: object
+issue_certificate_access_id:
+  description: |
+    The UUID of the access rule that the certificate was issued for.
+  in: body
+  required: true
+  type: string
+issue_certificate_access_to:
+  description: |
+    The name in the certificate, as the ``access_to`` of an access rule.
+  in: body
+  required: true
+  type: string
+issue_certificate_ca_certificates:
+  description: |
+    The certificates, in PEM, that the client should trust when it verifies
+    the server of the share, or ``null`` if the deployment does not name any.
+  in: body
+  required: true
+  type: string
+issue_certificate_certificate:
+  description: |
+    The certificate in PEM.
+  in: body
+  required: true
+  type: string
+issue_certificate_csr:
+  description: |
+    A certificate signing request in PEM, signed with the private key that
+    the certificate is for. The key must be an RSA key of 2048 bits or more,
+    an EC key on P-256, P-384 or P-521, or an Ed25519 key. Everything else in
+    the request is ignored.
+  in: body
+  required: true
+  type: string
+issue_certificate_expires_at:
+  description: |
+    The date and time until which the certificate is valid, in ISO 8601.
+  in: body
+  required: true
+  type: string
+issue_certificate_serial_number:
+  description: |
+    The serial number of the certificate, in hexadecimal.
+  in: body
+  required: true
+  type: string
 links:
   description: |
     Pagination and bookmark links for the resource.

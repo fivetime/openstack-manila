@@ -49,6 +49,7 @@ import manila.scheduler.scheduler_options
 import manila.scheduler.weighers.capacity
 import manila.scheduler.weighers.pool
 import manila.service
+import manila.share.access_certificates
 import manila.share.api
 import manila.share.driver
 import manila.share.drivers.cephfs.driver
@@ -229,6 +230,7 @@ _opts.extend(manila.network.neutron.api.list_opts())
 _opts.extend(manila.compute.nova.list_opts())
 _opts.extend(manila.image.glance.list_opts())
 _opts.extend(manila.keymgr.barbican.list_opts())
+_opts.extend(manila.share.access_certificates.list_opts())
 _opts.extend(manila.volume.cinder.list_opts())
 
 

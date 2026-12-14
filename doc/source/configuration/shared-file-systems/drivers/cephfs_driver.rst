@@ -557,6 +557,49 @@ Allow a guest access to the share using ``ip`` access type.
     openstack share access create cephnfsshare1 ip 172.24.4.225
 
 
+Allow access to CephFS NFS share by TLS certificate
+---------------------------------------------------
+
+Clients that reach the NFS server from one address, such as those behind a
+NAT, cannot be told apart by an ``ip`` rule. With an NFS-Ganesha that can
+match the identity in a client's TLS certificate, and ``cert`` in the option
+``cephfs_nfs_cluster_access_types`` of the back end, a ``cert`` rule admits
+the clients whose certificate has the given URI:
+
+.. code-block:: console
+
+    openstack share access create cephnfsshare1 cert \
+        URI:urn:openstack:project:e10a683c20da41248cfd5e1ab3d88c62
+
+.. warning::
+
+    Do not add ``cert`` for an NFS cluster whose NFS-Ganesha does not know
+    such clients: it would refuse its whole configuration.
+
+Manila can sign these certificates itself, for the rule that names the
+project of the share as above. Set the certificate authority in
+``manila.conf``, either as files or as references to the key manager, where
+it is read as the service user of the ``[barbican]`` section:
+
+.. code-block:: ini
+
+    [access_certificates]
+    ca_certificate = /etc/manila/access-ca.crt
+    ca_private_key = /etc/manila/access-ca.key
+    # or
+    # ca_certificate_ref = <ID of the certificate in the key manager>
+    # ca_private_key_ref = <ID of the private key in the key manager>
+    validity_days = 90
+    # What clients should trust when they verify the NFS servers.
+    server_ca_certificates = /etc/manila/nfs-server-ca.crt
+
+Every NFS server must trust this certificate authority for client
+certificates. A client, or a service on its behalf, then sends a certificate
+signing request to the ``issue_certificate`` action of the access rule (API
+version 2.100) and gets a certificate that names the project. No certificate
+is issued once the rule is deleted, and deleting the rule ends the access of
+the certificates issued before.
+
 Mounting CephFS shares
 ~~~~~~~~~~~~~~~~~~~~~~
 

@@ -86,6 +86,20 @@ share_access_rule_policies = [
         ],
         deprecated_rule=deprecated_access_rule_update
     ),
+    policy.DocumentedRuleDefault(
+        name=BASE_POLICY_NAME % 'issue_certificate',
+        check_str=base.ADMIN_OR_SERVICE_OR_PROJECT_MEMBER,
+        scope_types=['project'],
+        description="Issue the certificate that a share access rule admits. "
+                    "A service may do so for any project that has such a "
+                    "rule.",
+        operations=[
+            {
+                'method': 'POST',
+                'path': '/share-access-rules/{share_access_id}/action'
+            }
+        ],
+    ),
 ]
 
 
