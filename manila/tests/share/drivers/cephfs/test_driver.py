@@ -2180,7 +2180,8 @@ class NFSClusterProtocolHelperTestCase(test.TestCase):
     def test_update_access_address_with_other_characters(self, access_to):
         helper = self._nfscluster_protocol_helper
         self.mock_object(helper, '_allow_access')
-        rules = [{'id': str(i), 'access_type': 'ip', 'access_to': to,
+        rules = [{'id': 'mapping%d' % i, 'access_id': str(i),
+                  'access_type': 'ip', 'access_to': to,
                   'access_level': constants.ACCESS_LEVEL_RW}
                  for i, to in enumerate(['10.0.0.1/24', 'fd00::/64',
                                          access_to])]
@@ -2201,7 +2202,8 @@ class NFSClusterProtocolHelperTestCase(test.TestCase):
         helper = self._nfscluster_protocol_helper
         self.mock_object(helper, '_allow_access')
         self.mock_object(helper, '_deny_access')
-        rules = [{'id': str(i), 'access_type': type_, 'access_to': to,
+        rules = [{'id': 'mapping%d' % i, 'access_id': str(i),
+                  'access_type': type_, 'access_to': to,
                   'access_level': level}
                  for i, (type_, to, level) in enumerate(rules)]
         states = helper.update_access(
