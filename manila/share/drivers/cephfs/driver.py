@@ -14,6 +14,7 @@
 #    under the License.
 
 
+import hashlib
 import ipaddress
 import json
 import math
@@ -72,6 +73,11 @@ CEPH_DEFAULT_AUTH_ID = "admin"
 DEFAULT_VOLUME_MODE = '755'
 
 RADOS_TIMEOUT = 10
+
+# Subvolume metadata key under which the driver records the MDS rank that it
+# pinned the subvolume to. It also tells the subvolumes that the driver pins
+# from the others in the file system.
+MDS_RANK_METADATA_KEY = 'manila_mds_rank'
 
 LOG = log.getLogger(__name__)
 
@@ -159,7 +165,27 @@ cephfs_opts = [
                default=60,
                help="The maximum time in seconds that the cached pool "
                     "data will be considered updated. If it is expired when "
-                    "trying to read the pool data, it must be refreshed.")
+                    "trying to read the pool data, it must be refreshed."),
+    cfg.BoolOpt('cephfs_mds_rank_pinning',
+                default=False,
+                help="Whether to pin the subvolume of each share to one of "
+                     "the active MDS ranks of the file system, so that the "
+                     "shares are spread over the ranks. The rank is derived "
+                     "from the name of the subvolume and from the 'max_mds' "
+                     "of the file system, as it is at the time. Only shares "
+                     "of a backend whose 'cephfs_protocol_helper_type' is "
+                     "CEPHFS are pinned: the subvolumes that an NFS server "
+                     "exports stay where their parent directory is. Shares "
+                     "that exist already are pinned when the driver ensures "
+                     "them, see 'cephfs_ensure_all_shares_salt'."),
+    cfg.IntOpt('cephfs_mds_rank_pinning_interval',
+               min=0,
+               default=600,
+               help="The minimum time in seconds between two checks of the "
+                    "'max_mds' of the file system. When it has changed, the "
+                    "subvolumes that this driver pinned are assigned to the "
+                    "ranks anew. 0 disables the check. Only used when "
+                    "'cephfs_mds_rank_pinning' is enabled."),
 ]
 
 cephfsnfs_opts = [
@@ -299,6 +325,8 @@ class CephFSDriver(driver.ExecuteMixin, driver.GaneshaMixin,
         self.configuration.append_config_values(cephfs_opts)
         self.configuration.append_config_values(cephfsnfs_opts)
         self._cached_allocated_capacity_gb = None
+        self._mds_rank_pinning_max_mds = None
+        self._mds_rank_pinning_checked_at = None
         self.private_storage = kwargs.get('private_storage')
 
         try:
@@ -362,7 +390,148 @@ class CephFSDriver(driver.ExecuteMixin, driver.GaneshaMixin,
             allocated_capacity_gb += round(int(size) / units.Gi, 2)
         return allocated_capacity_gb
 
+    def _mds_rank_pinning_enabled(self):
+        return (
+            self.configuration.cephfs_mds_rank_pinning and
+            self.configuration.cephfs_protocol_helper_type.upper() ==
+            "CEPHFS")
+
+    def _get_max_mds(self):
+        """Returns the number of MDS ranks the file system has, as of now."""
+        fs = rados_command(
+            self.rados_client, "fs get", {"fs_name": self.volname},
+            json_obj=True, target=('mon', ))
+        return int(fs["mdsmap"]["max_mds"])
+
+    @staticmethod
+    def _choose_mds_rank(subvolume_name, max_mds):
+        """Returns the rank for a subvolume, out of max_mds ranks.
+
+        Each (subvolume, rank) pair has a fixed weight and the rank with the
+        highest one wins, so that a change of max_mds moves only the
+        subvolumes that have to move.
+        """
+        def weight(rank):
+            key = "%s/%d" % (subvolume_name, rank)
+            return hashlib.sha256(key.encode()).digest()
+
+        return max(range(max(max_mds, 1)), key=weight)
+
+    def _get_pinned_mds_rank(self, subvolume_name, group_name=None):
+        """Returns the rank the driver pinned a subvolume to, None if none."""
+        argdict = {"vol_name": self.volname, "sub_name": subvolume_name}
+        if group_name is not None:
+            argdict.update({"group_name": group_name})
+        metadata = rados_command(
+            self.rados_client, "fs subvolume metadata ls", argdict,
+            json_obj=True)
+        return (metadata or {}).get(MDS_RANK_METADATA_KEY)
+
+    def _pin_subvolume(self, subvolume_name, group_name=None, max_mds=None,
+                       pinned_rank=None):
+        """Pins a subvolume to the MDS rank chosen for it.
+
+        Where a subvolume is served from is not worth failing an operation
+        on the share for: errors are logged, and the next check of the pins
+        takes care of a subvolume that carries the metadata key.
+
+        :param max_mds: the number of ranks, read from the file system if
+            None.
+        :param pinned_rank: the rank the subvolume is pinned to already, as
+            recorded in its metadata. Nothing is done if it is the chosen
+            one.
+        """
+        try:
+            if max_mds is None:
+                max_mds = self._get_max_mds()
+            rank = str(self._choose_mds_rank(subvolume_name, max_mds))
+            if pinned_rank == rank:
+                return
+            argdict = {"vol_name": self.volname, "sub_name": subvolume_name}
+            if group_name is not None:
+                argdict.update({"group_name": group_name})
+            pin_argdict = dict(argdict, pin_type="export", pin_setting=rank)
+            rados_command(self.rados_client, "fs subvolume pin", pin_argdict)
+            metadata_argdict = dict(
+                argdict, key_name=MDS_RANK_METADATA_KEY, value=rank)
+            rados_command(
+                self.rados_client, "fs subvolume metadata set",
+                metadata_argdict)
+            LOG.info("[%(be)s]: pinned subvolume %(sub)s to MDS rank "
+                     "%(rank)s out of %(max)s.",
+                     {"be": self.backend_name, "sub": subvolume_name,
+                      "rank": rank, "max": max_mds})
+        except (exception.ShareBackendException, KeyError, TypeError,
+                ValueError) as e:
+            LOG.warning("[%(be)s]: could not pin subvolume %(sub)s to an "
+                        "MDS rank: %(err)s",
+                        {"be": self.backend_name, "sub": subvolume_name,
+                         "err": e})
+
+    def _pin_share(self, share, subvolume_name=None, pinned=False):
+        """Pins the subvolume of a share, if the backend is set to."""
+        if not self._mds_rank_pinning_enabled():
+            return
+        subvolume_name = (
+            subvolume_name or self._get_subvolume_name(share["id"]))
+        group_name = share["share_group_id"]
+        pinned_rank = None
+        if pinned:
+            try:
+                pinned_rank = self._get_pinned_mds_rank(
+                    subvolume_name, group_name=group_name)
+            except exception.ShareBackendException:
+                # ensure_shares deals with a subvolume that is not there.
+                return
+        self._pin_subvolume(
+            subvolume_name, group_name=group_name, pinned_rank=pinned_rank)
+
+    def _check_mds_rank_pinning(self):
+        """Assigns the pinned subvolumes anew when max_mds has changed."""
+        interval = self.configuration.cephfs_mds_rank_pinning_interval
+        if not self._mds_rank_pinning_enabled() or not interval:
+            return
+        checked_at = self._mds_rank_pinning_checked_at
+        if (checked_at is not None and
+                not timeutils.is_older_than(checked_at, interval)):
+            return
+        self._mds_rank_pinning_checked_at = timeutils.utcnow()
+
+        try:
+            max_mds = self._get_max_mds()
+            if max_mds == self._mds_rank_pinning_max_mds:
+                return
+            groups = rados_command(
+                self.rados_client, "fs subvolumegroup ls",
+                {"vol_name": self.volname}, json_obj=True)
+            group_names = [None] + [g["name"] for g in groups or []]
+            for group_name in group_names:
+                argdict = {"vol_name": self.volname}
+                if group_name is not None:
+                    argdict.update({"group_name": group_name})
+                subvolumes = rados_command(
+                    self.rados_client, "fs subvolume ls", argdict,
+                    json_obj=True)
+                for subvolume in subvolumes or []:
+                    pinned_rank = self._get_pinned_mds_rank(
+                        subvolume["name"], group_name=group_name)
+                    if pinned_rank is None:
+                        # Not one of ours, e.g. a share of an NFS backend.
+                        continue
+                    self._pin_subvolume(
+                        subvolume["name"], group_name=group_name,
+                        max_mds=max_mds, pinned_rank=pinned_rank)
+            self._mds_rank_pinning_max_mds = max_mds
+        except (exception.ShareBackendException, KeyError, TypeError,
+                ValueError) as e:
+            # The check is made again, max_mds is not recorded.
+            LOG.warning("[%(be)s]: could not check the MDS ranks of the "
+                        "subvolumes: %(err)s",
+                        {"be": self.backend_name, "err": e})
+
     def _update_share_stats(self):
+        self._check_mds_rank_pinning()
+
         stats = self.rados_client.get_cluster_stats()
 
         total_capacity_gb = round(stats['kb'] / units.Mi, 2)
@@ -599,6 +768,7 @@ class CephFSDriver(driver.ExecuteMixin, driver.GaneshaMixin,
             argdict.update({"group_name": share["share_group_id"]})
 
         rados_command(self.rados_client, "fs subvolume create", argdict)
+        self._pin_share(share)
 
         return self._get_export_locations(share)
 
@@ -686,6 +856,7 @@ class CephFSDriver(driver.ExecuteMixin, driver.GaneshaMixin,
 
         share_metadata = {"subvolume_name": subvolume_name}
         self.private_storage.update(share['id'], share_metadata)
+        self._pin_share(share, subvolume_name=subvolume_name, pinned=True)
 
         export_locations = self._get_export_locations(
             share, subvolume_name=subvolume_name
@@ -864,6 +1035,7 @@ class CephFSDriver(driver.ExecuteMixin, driver.GaneshaMixin,
                     'export_locations': self._get_export_locations(share),
                     "metadata": share_metadata
                 })
+                self._pin_share(share, pinned=True)
             except exception.ShareBackendException as e:
                 if 'does not exist' in str(e).lower():
                     msg = ("Share instance %(si)s belonging to share "
@@ -1057,6 +1229,7 @@ class CephFSDriver(driver.ExecuteMixin, driver.GaneshaMixin,
             updates['status'] = constants.STATUS_AVAILABLE
             updates['progress'] = '100%'
             updates['export_locations'] = self._get_export_locations(share)
+            self._pin_share(share)
         elif status in (CLONE_PENDING, CLONE_INPROGRESS):
             updates['status'] = constants.STATUS_CREATING_FROM_SNAPSHOT
         else:

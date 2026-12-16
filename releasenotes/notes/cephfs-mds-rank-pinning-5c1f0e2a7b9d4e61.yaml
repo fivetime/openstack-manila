@@ -1,0 +1,13 @@
+---
+features:
+  - |
+    The CephFS driver can spread the shares of a backend that serves the
+    CEPHFS protocol over the active MDS ranks of the file system. With the
+    new option ``cephfs_mds_rank_pinning`` the subvolume of each share is
+    pinned to a rank derived from its name and from the ``max_mds`` that the
+    file system has at the time. The driver looks at ``max_mds`` again every
+    ``cephfs_mds_rank_pinning_interval`` seconds and, when it has changed,
+    assigns the subvolumes that it pinned anew. Shares that exist already are
+    pinned when the driver ensures them, which a change of
+    ``cephfs_ensure_all_shares_salt`` brings about. Subvolumes that are
+    exported by an NFS server are never pinned by the driver.

@@ -1231,6 +1231,236 @@ class CephFSDriverTestCase(test.TestCase):
 
 
 @ddt.ddt
+class CephFSDriverMDSRankPinningTestCase(test.TestCase):
+    """Test the pinning of subvolumes to MDS ranks."""
+
+    def setUp(self):
+        super(CephFSDriverMDSRankPinningTestCase, self).setUp()
+        self.fake_conf = configuration.Configuration(None)
+        self._share = fake_share.fake_share(share_proto='CEPHFS')
+
+        self.fake_conf.set_default('driver_handles_share_servers', False)
+        self.fake_conf.set_default('cephfs_auth_id', 'manila')
+
+        self.mock_object(driver, "rados", MockRadosModule)
+        self.mock_object(driver, "json_command", MockCephArgparseModule)
+        self.mock_object(driver, 'NativeProtocolHelper')
+        self.mock_object(driver, "AllocationCapacityCache",
+                         MockAllocationCapacityCache)
+        self.fake_private_storage = mock.Mock()
+        self.mock_object(self.fake_private_storage, 'get',
+                         mock.Mock(return_value=None))
+
+        self._driver = driver.CephFSDriver(
+            execute=mock.Mock(), configuration=self.fake_conf,
+            private_storage=self.fake_private_storage)
+        self._driver.protocol_helper = mock.Mock()
+        self._driver._cached_allocated_capacity_gb = (
+            MockAllocationCapacityCache())
+        type(self._driver).volname = mock.PropertyMock(return_value='cephfs')
+        self.fake_conf.set_default('cephfs_mds_rank_pinning', True)
+
+        # What the file system holds: max_mds, and per group the metadata
+        # of each subvolume.
+        self.max_mds = 2
+        self.subvolumes = {None: {}}
+        self.pins = []
+        self.mock_object(driver, "rados_command",
+                         mock.Mock(side_effect=self._rados_command))
+
+    def _rados_command(self, client, prefix=None, args=None, json_obj=False,
+                       target=None, inbuf=None):
+        args = args or {}
+        group = self.subvolumes.get(args.get("group_name"), {})
+        if prefix == "fs get":
+            return {"mdsmap": {"max_mds": self.max_mds}}
+        if prefix == "fs subvolumegroup ls":
+            return [{"name": g} for g in self.subvolumes if g is not None]
+        if prefix == "fs subvolume ls":
+            return [{"name": name} for name in group]
+        if prefix == "fs subvolume create":
+            group[args["sub_name"]] = {}
+            return None
+        if prefix == "fs subvolume getpath":
+            return "/volumes/_nogroup/%s/fake-uuid" % args["sub_name"]
+        if args.get("sub_name") not in group:
+            raise exception.ShareBackendException(msg="does not exist")
+        if prefix == "fs subvolume metadata ls":
+            return dict(group[args["sub_name"]])
+        if prefix == "fs subvolume metadata set":
+            group[args["sub_name"]][args["key_name"]] = args["value"]
+            return None
+        if prefix == "fs subvolume pin":
+            self.assertEqual("export", args["pin_type"])
+            self.pins.append((args.get("group_name"), args["sub_name"],
+                              args["pin_setting"]))
+            return None
+        self.fail("unexpected command %s" % prefix)
+
+    def _rank_of(self, name, group=None):
+        return self.subvolumes[group][name].get(
+            driver.MDS_RANK_METADATA_KEY)
+
+    @ddt.data(1, 2, 3, 5)
+    def test_choose_mds_rank(self, max_mds):
+        names = ["share-%d" % i for i in range(200)]
+        ranks = [self._driver._choose_mds_rank(n, max_mds) for n in names]
+
+        self.assertEqual(
+            ranks, [self._driver._choose_mds_rank(n, max_mds) for n in names])
+        self.assertEqual(set(range(max_mds)), set(ranks))
+        # One more rank takes subvolumes over, and moves none between the
+        # ranks there were.
+        for name, rank in zip(names, ranks):
+            self.assertIn(self._driver._choose_mds_rank(name, max_mds + 1),
+                          (rank, max_mds))
+
+    def test_choose_mds_rank_no_active_rank(self):
+        self.assertEqual(0, self._driver._choose_mds_rank("share", 0))
+
+    def test_create_share_pins_subvolume(self):
+        self._driver.create_share(None, self._share)
+
+        rank = str(self._driver._choose_mds_rank(self._share["id"], 2))
+        self.assertEqual([(None, self._share["id"], rank)], self.pins)
+        self.assertEqual(rank, self._rank_of(self._share["id"]))
+
+    def test_create_share_in_group_pins_subvolume(self):
+        share = fake_share.fake_share(share_proto='CEPHFS',
+                                      share_group_id='grp')
+        self.subvolumes['grp'] = {}
+
+        self._driver.create_share(None, share)
+
+        self.assertEqual('grp', self.pins[0][0])
+        self.assertIsNotNone(self._rank_of(share["id"], group='grp'))
+
+    @ddt.data(('cephfs_mds_rank_pinning', False),
+              ('cephfs_protocol_helper_type', 'NFS'))
+    @ddt.unpack
+    def test_create_share_does_not_pin(self, option, value):
+        self.fake_conf.set_default(option, value)
+        share = fake_share.fake_share(
+            share_proto=self.fake_conf.cephfs_protocol_helper_type)
+
+        self._driver.create_share(None, share)
+
+        self.assertEqual([], self.pins)
+        self.assertIsNone(self._rank_of(share["id"]))
+        self.assertNotIn(
+            "fs get", [c[0][1] for c in driver.rados_command.call_args_list])
+
+    def test_create_share_pin_failure_is_not_fatal(self):
+        self.mock_object(
+            self._driver, '_get_max_mds',
+            mock.Mock(side_effect=exception.ShareBackendException(msg="x")))
+
+        locations = self._driver.create_share(None, self._share)
+
+        self.assertIsNotNone(locations)
+        self.assertEqual([], self.pins)
+
+    def test_ensure_shares_pins_once(self):
+        self.subvolumes[None][self._share["id"]] = {}
+        self._driver.get_optional_share_creation_data = mock.Mock(
+            return_value={})
+
+        self._driver.ensure_shares(None, [self._share])
+        self._driver.ensure_shares(None, [self._share])
+
+        self.assertEqual(1, len(self.pins))
+
+    def test_ensure_shares_subvolume_missing(self):
+        self._driver.get_optional_share_creation_data = mock.Mock(
+            return_value={})
+
+        self._driver.ensure_shares(None, [self._share])
+
+        self.assertEqual([], self.pins)
+
+    def test_clone_is_pinned_when_complete(self):
+        self.subvolumes[None][self._share["id"]] = {}
+        self.mock_object(self._driver, '_get_clone_status',
+                         mock.Mock(side_effect=['in-progress', 'complete']))
+
+        self._driver._update_create_from_snapshot_status(self._share)
+        self.assertEqual([], self.pins)
+        self._driver._update_create_from_snapshot_status(self._share)
+        self.assertEqual(1, len(self.pins))
+
+    def test_check_reassigns_when_max_mds_changes(self):
+        mine = ["share-%d" % i for i in range(40)]
+        for name in mine:
+            self.subvolumes[None][name] = {
+                driver.MDS_RANK_METADATA_KEY:
+                    str(self._driver._choose_mds_rank(name, 2))}
+        # Subvolumes of another backend on the same file system, and one
+        # of ours in a share group.
+        self.subvolumes[None]["nfs-share"] = {}
+        self.subvolumes["grp"] = {"grouped": {
+            driver.MDS_RANK_METADATA_KEY: "7"}}
+
+        # The first check after a start: everything is where it belongs,
+        # except the subvolume with a stale rank.
+        self._driver._check_mds_rank_pinning()
+        self.assertEqual(
+            [("grp", "grouped",
+              str(self._driver._choose_mds_rank("grouped", 2)))], self.pins)
+
+        # Too early for another check.
+        self.pins = []
+        self.max_mds = 3
+        self._driver._check_mds_rank_pinning()
+        self.assertEqual([], self.pins)
+
+        # Three ranks: some of ours go to the new one, nothing else moves.
+        self._driver._mds_rank_pinning_checked_at = None
+        self._driver._check_mds_rank_pinning()
+        self.assertTrue(self.pins)
+        self.assertEqual({"2"}, {p[2] for p in self.pins})
+        self.assertNotIn("nfs-share", [p[1] for p in self.pins])
+        self.assertIsNone(self._rank_of("nfs-share"))
+        for name in mine:
+            self.assertEqual(str(self._driver._choose_mds_rank(name, 3)),
+                             self._rank_of(name))
+
+        # max_mds as it was at the last check: the subvolumes are not read.
+        self.pins = []
+        driver.rados_command.reset_mock()
+        self._driver._mds_rank_pinning_checked_at = None
+        self._driver._check_mds_rank_pinning()
+        self.assertEqual([], self.pins)
+        self.assertEqual(1, driver.rados_command.call_count)
+
+        # One rank: everything of ours goes back to rank 0.
+        self.max_mds = 1
+        self._driver._mds_rank_pinning_checked_at = None
+        self._driver._check_mds_rank_pinning()
+        self.assertEqual({"0"}, {self._rank_of(name) for name in mine})
+
+    def test_check_failure_is_retried(self):
+        self.subvolumes[None]["share"] = {driver.MDS_RANK_METADATA_KEY: "9"}
+        self.mock_object(
+            self._driver, '_get_pinned_mds_rank',
+            mock.Mock(side_effect=exception.ShareBackendException(msg="x")))
+
+        self._driver._check_mds_rank_pinning()
+
+        self.assertIsNone(self._driver._mds_rank_pinning_max_mds)
+
+    @ddt.data(('cephfs_mds_rank_pinning', False),
+              ('cephfs_mds_rank_pinning_interval', 0),
+              ('cephfs_protocol_helper_type', 'NFS'))
+    @ddt.unpack
+    def test_check_disabled(self, option, value):
+        self.fake_conf.set_default(option, value)
+
+        self._driver._check_mds_rank_pinning()
+
+        driver.rados_command.assert_not_called()
+
+
+@ddt.ddt
 class NativeProtocolHelperTestCase(test.TestCase):
 
     def setUp(self):
